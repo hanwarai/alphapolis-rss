@@ -1,105 +1,33 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+アルファポリス（alphapolis.co.jp）の無料エピソードを Atom フィードとして配信する GitHub Pages。
 
-## Project Overview
+**このリポジトリは配信先の Pages だけを持つ。** フィードを生成するコード・`feed.csv`・テンプレート・テスト・依存はすべて [hanwarai/rss](https://github.com/hanwarai/rss) の `sites/alphapolis/` にある。購読 URL を変えずに生成側を 1 リポジトリへ集約するための構成。
 
-This is an RSS feed generator for Alphapolis manga. It scrapes comic information from alphapolis.co.jp and generates Atom feeds that are published to GitHub Pages.
+出力 URL: `https://hanwarai.github.io/alphapolis-rss/{contentId}.xml`
 
-## Commands
+## ワークフロー
 
-```bash
-# Install dependencies
-uv sync --all-extras
+**`publish-from-monorepo.yaml`** — 配信。main への push、12 時間ごとの schedule、`workflow_dispatch` で起動する。
 
-# Run the feed generator
-uv run main.py
-```
+`hanwarai/rss` を checkout（自リポジトリは checkout しない）→ 公開中の `feeds/*.xml` を curl で seed → `uv run python -m sites.alphapolis` → `sites/alphapolis/feeds/` を Pages にデプロイ。
 
-## Architecture
+- **playwright を使うのは rss のサイトのうち alphapolis だけ。** `uv sync --locked --extra browser` のあと `uv run playwright install --with-deps chromium` を回す。`--all-extras` にしない
+- `hanwarai/rss` は public なので既定の `GITHUB_TOKEN` で checkout できる。**PAT は不要**
+- 読む `feed.csv` も `resolve-uv-version.sh` も rss 側。checkout でワークスペースが rss の内容に置き換わるため
+- seed は `feed.csv` の作品コードに限る。グロブで拾うと `feed.csv` から消した作品が復活する
+- seed が要る理由: checkout 直後の `feeds/` は空で、取得に失敗した作品は XML を書けずデプロイから落ちて 404 になる
+- 取得が全滅して index が空になる場合、`rsskit.render_index()` が `ValueError` で止める。build が落ちれば前回のデプロイが残る
+- scheduled run の失敗は `notify-failure` が `ci-failure` ラベルの Issue に起票する
 
-**Data Flow:**
-1. `feed.csv` contains comic IDs (one per line)
-2. `main.py` fetches each comic's page from `https://www.alphapolis.co.jp/manga/official/{id}`
-3. Parses HTML with BeautifulSoup to extract title, description, and free episodes
-4. Generates Atom XML feeds using feedgenerator into `feeds/{id}.xml`
-5. Renders `templates/index.html` with Jinja2 to create `feeds/index.html`
+**`pr-check.yaml`** — PR ゲート。actionlint と、二重波括弧が一重に潰れた式を弾く guard だけを回す。**ジョブ名 `check` を変えると branch protection の必須チェックが報告されず、PR が永久に pending になる**。
 
-**Key Files:**
-- `main.py` — Scraper + feed generator. Entry point `main()`; helpers
-  `fetch_page`, `parse_comic`, `extract_free_episodes`, `build_atom_feed`,
-  `render_index`.
-- `feed.csv` — Comic IDs to track
-- `templates/index.html` — Jinja2 template for feed listing page
-
-**Deployment:**
-- Generated files under `feeds/` are **checked into git** and deployed as-is by
-  `.github/workflows/gh-pages.yaml` (push, 12h cron, or `workflow_dispatch`).
-- The workflow also runs `uv run main.py` on a best-effort basis, which
-  overwrites any feed it can successfully scrape. Failures leave the committed
-  feed in place (see the Gotcha on WAF).
-- To refresh feeds **manually** (preferred: reliable, uses your residential IP):
-  run `uv run main.py` locally and commit + push the updated `feeds/*.xml` and
-  `feeds/index.html`.
-
-**PR checks:**
-- `.github/workflows/pr-check.yaml` runs on `pull_request` only (PRs here are
-  almost entirely Dependabot's). It does *not* deploy and does *not* install
-  Chromium — it checks `uv sync --locked` (catches a `uv.lock` / `pyproject.toml`
-  mismatch), the `import main` smoke test, and `actionlint` over both workflows.
-  Roughly 30s. Scraping is deliberately excluded: it is best-effort behind WAF
-  and would make the gate flaky.
-- **潰れた式の guard**（actionlint の直後）: 二重波括弧が一重に潰れた式を grep で弾く。`${ github.x }` / `${github.x}` は YAML としてもワークフロー定義としても妥当な**ただの文字列**なので actionlint も警告を出さず、CI が green のまま壊れる（2026-09-04 に 6 リポジトリの `dependabot-auto-merge.yaml` がこれで壊れ、Dependabot PR が約 5 日滞留した）。シェル変数の展開は波括弧の直後に空白を置かないため `${VAR}` は誤検知しない
-- No `paths` filter, on purpose — a filtered workflow reports as never-run and
-  would deadlock a required status check if one is ever enabled.
-
-## Environment
-
-- Python 3.13 (managed via `uv`)
-
-## Adding a Comic
-
-Append the comic's numeric ID (from `alphapolis.co.jp/manga/official/{id}`) as a
-new line in `feed.csv`. Non-digit IDs are skipped with a log line.
-
-## Workflow
-
-Single-maintainer project — push directly to `main`. No PR review process.
-After editing `main.py`, smoke-test with `uv run python -c "import main"`
-before pushing.
+**`dependabot-auto-merge.yaml`** — non-major の Dependabot PR に auto-merge を有効化する。`certifi` / `tzdata` は日付バージョニングで年をまたぐ更新が major に分類されるため例外。
 
 ## Gotchas
 
-- Comic metadata (`h1`, `div.outline`, `div.manga-bigbanner`) is scraped from
-  server-rendered HTML.
-- The **episode list is not in the HTML** — Alphapolis ships it as JSON
-  inside `<div id="app-official-manga-toc"><script type="application/json">`.
-  `extract_free_episodes` parses that payload and filters on
-  `rental.isFree == true`. If Alphapolis changes the container id or the
-  JSON schema (`episodes[].episodeNo / mainTitle / upTime / url / rental.isFree`),
-  all feeds silently emit zero entries.
-- If required HTML or JSON elements are missing, the affected comic/episode is
-  skipped with a log line — scrapes fail silently per-entry rather than
-  aborting the whole run.
-- `fetch_page` retries once on 5xx / connection errors; 4xx short-circuits
-  (no retry). No exponential backoff.
-- Episode timestamps are interpreted as JST (`Asia/Tokyo`, UTC+9).
-- Output URLs: `https://hanwarai.github.io/alphapolis-rss/{id}.xml`
-- **AWS WAF + Playwright**: Alphapolis sits behind AWS WAF, which serves a
-  JS-challenge shell (look for `window.awsWafCookieDomainList` / `gokuProps`)
-  to non-browser clients. We bypass it with headless Chromium (Playwright):
-  navigate once to let the browser execute the challenge JS and pick up the
-  auth cookie, then refetch raw HTML via `context.request.get()` because the
-  in-page JSON payload is consumed and removed during SPA hydration (so
-  `page.content()` is no good).
-- The CI workflow installs Chromium with `uv run playwright install
-  --with-deps chromium`. If that ever fails or WAF changes, `main.py` skips
-  comics that fail to parse rather than overwriting the committed XML, and
-  `render_index` fills the index from committed feed titles.
-- **`astral-sh/setup-uv` は SHA ピン必須**: v8.0.0 (2026-03) 以降、
-  supply-chain 対策として可動メジャータグ (`@v8` / `@v9` / `@v10`) の発行が
-  停止された。`@v10` 等はタグ自体が存在せず 404 になるので書いてはいけない。
-  必ず `@<commit SHA> # v10.0.1` 形式で固定する (Dependabot はこの形式を
-  追跡・bump できる)。`@v7` はレガシーの可動タグなので一見動くが、
-  Dependabot が辿れる新しいメジャータグが無いため **更新提案が黙って
-  止まる**。実際に 2026-03〜08 の 4 ヶ月間放置された。
+- **`dependabot-auto-merge.yaml` を `pull_request_target` に戻さない。** GitHub が public リポジトリでの `pull_request_target` を既定で禁止する event policy を入れ、2026-12-02 から強制している。戻すと `startup_failure` になり 1 ステップも走らない
+- **`hanwarai/rss` への push ではこのワークフローは起動しない**。GitHub は他リポジトリの push をイベントにしないため、生成コードの修正が配信に出るのは最大 12 時間後の schedule 実行か手動 dispatch
+- **`GITHUB_TOKEN` 名義でマージされたコミットも起動しない**。`github-actions[bot]` が起こしたイベントは新しい run を作らないという GitHub の仕様。人間のトークンでマージした場合は通常どおり起動する
+- **`uses:` の行は各ワークフローファイルに重複させたまま**にする。dependabot の github-actions エコシステムは `.github/workflows/` とルートの `action.yml` しか走査しないため、composite action へ切り出すとバージョン追跡から外れる（dependabot-core#9788）
+- `publish-from-monorepo.yaml` を変更する PR は、その変更が動くかを PR 上で検証できない。マージ後に `workflow_dispatch` で 1 回回して確認する
