@@ -35,7 +35,7 @@ jobs:
       - name: Install uv
         # setup-uv は v8.0.0 以降、可動メジャータグの発行を停止した (supply-chain
         # 対策)。Dependabot が追える SHA ピン + バージョンコメント形式で固定する。
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ steps.uv-version.outputs.version }}
 
@@ -66,7 +66,7 @@ jobs:
       # Dependabot が追えないピンになり、setup-uv と同じ「黙って腐る」問題を再発させる。
       # action 自体は SHA ピンしてあるので供給網は押さえられている。
       - name: actionlint
-        uses: raven-actions/actionlint@3d39aea434753780c3b3d4a1a31c854b4dbf49d7 # v2.2.0
+        uses: raven-actions/actionlint@b2c081142d48083ced1b35912160cab58b91b816 # v2.3.0
 
       # actionlint は式の中身しか検査しない。二重波括弧が一重に潰れると、YAML としても
       # ワークフロー定義としても妥当な「ただの文字列」になり、警告なしで素通りしてしまう
